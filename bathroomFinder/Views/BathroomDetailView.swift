@@ -7,13 +7,14 @@
 
 import SwiftUI
 import MapKit
+import Firebase
 import FirebaseFirestoreSwift
 
 struct BathroomDetailView: View {
     @EnvironmentObject var bathroomVM: BathroomViewModel
     @EnvironmentObject var locationManager: LocationManager
     @StateObject private var favoritesVM = FavoritesViewModel()
-    @FirestoreQuery(collectionPath: "bathrooms/placeholder/reviews") var reviews: [Review]
+    @State private var reviews: [Review] = []
     @State var bathroom: Bathroom
     @State private var showReviewViewSheet = false
     @State private var showSaveAlert = false
@@ -107,9 +108,12 @@ struct BathroomDetailView: View {
         }
         .onAppear {
             if !previewRunning && bathroom.id != nil {
-                $reviews.path = "bathrooms/\(bathroom.id ?? "")/reviews"
+                fetchReviews()
             }
             favoritesVM.fetchFavorites()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .reviewSaved)) { _ in
+            fetchReviews()
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(bathroom.id == nil)
@@ -156,7 +160,7 @@ struct BathroomDetailView: View {
                     let success = await bathroomVM.saveBathroom(bathroom: bathroom)
                     bathroom = bathroomVM.bathroom
                     if success {
-                        $reviews.path = "bathrooms/\(bathroom.id ?? "")/reviews"
+                        fetchReviews()
                         showReviewViewSheet.toggle()
                     }
                 }
@@ -164,6 +168,17 @@ struct BathroomDetailView: View {
         } message: {
             Text("Would you like to save this bathroom first so that you can enter a review?")
         }
+    }
+
+    func fetchReviews() {
+        guard let id = bathroom.id else { return }
+        Firestore.firestore().collection("bathrooms/\(id)/reviews")
+            .getDocuments { snapshot, _ in
+                guard let documents = snapshot?.documents else { return }
+                DispatchQueue.main.async {
+                    reviews = documents.compactMap { try? $0.data(as: Review.self) }
+                }
+            }
     }
 }
 

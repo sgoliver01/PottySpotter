@@ -12,7 +12,9 @@ struct LoginView: View {
     enum Field {
         case email, password
     }
-    
+
+    var onLoginSuccess: (() -> Void)? = nil
+
     @State private var email = ""
     @State private var password = ""
     @State private var showingAlert = false
@@ -20,6 +22,7 @@ struct LoginView: View {
     @State private var buttonsDisabled = true
     @State private var presentSheet = false
     @FocusState private var focusField: Field?
+    @Environment(\.dismiss) private var dismiss
     
     var body: some View {
         ZStack {
@@ -33,7 +36,7 @@ struct LoginView: View {
                 VStack(spacing: 8) {
                     Text("🚽")
                         .font(.system(size: 60))
-                    Text("Potty Spotter")
+                    Text("Spot A Pot")
                         .font(.system(size: 28, weight: .black, design: .rounded))
                         .foregroundColor(.blue.opacity(0.7))
                 }
@@ -51,10 +54,11 @@ struct LoginView: View {
                         .onSubmit { focusField = .password }
                         .onChange(of: email, { enableButtons() })
                         .padding()
+                        .foregroundColor(.blue)
                         .background(.white)
                         .cornerRadius(10)
                         .shadow(color: .black.opacity(0.05), radius: 3, x: 0, y: 2)
-                      
+
                     SecureField("Password", text: $password)
                         .textInputAutocapitalization(.never)
                         .submitLabel(.done)
@@ -62,6 +66,7 @@ struct LoginView: View {
                         .onSubmit { focusField = nil }
                         .onChange(of: password, { enableButtons() })
                         .padding()
+                        .foregroundColor(.blue)
                         .background(.white)
                         .cornerRadius(10)
                         .shadow(color: .black.opacity(0.05), radius: 3, x: 0, y: 2)
@@ -107,7 +112,11 @@ struct LoginView: View {
         }
         .onAppear {
             if Auth.auth().currentUser != nil {
-                presentSheet = true
+                if let onLoginSuccess {
+                    onLoginSuccess()
+                } else {
+                    presentSheet = true
+                }
             }
         }
         .fullScreenCover(isPresented: $presentSheet) {
@@ -131,10 +140,14 @@ struct LoginView: View {
                 return
             }
             print("registration success!")
-            presentSheet = true
+            if let onLoginSuccess {
+                onLoginSuccess()
+            } else {
+                presentSheet = true
+            }
         }
     }
-    
+
     func login() {
         Auth.auth().signIn(withEmail: email, password: password) { result, error in
             if let error = error {
@@ -144,7 +157,11 @@ struct LoginView: View {
                 return
             }
             print("login successful")
-            presentSheet = true
+            if let onLoginSuccess {
+                onLoginSuccess()
+            } else {
+                presentSheet = true
+            }
         }
     }
 }

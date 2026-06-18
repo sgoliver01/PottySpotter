@@ -11,9 +11,7 @@ import Firebase
 
 
 struct HomeView: View {
-    @Environment(\.dismiss) private var dismiss
     @Binding var selectedTab: Int
-    @State private var showShareSheet = false
     
     var body: some View {
         
@@ -24,7 +22,7 @@ struct HomeView: View {
                     .ignoresSafeArea()
                 
                 VStack {
-                    Text("🚽 Potty Spotter")
+                    Text("🚽 Spot A Pot")
                         .font(.system(size: 28, weight: .black, design: .rounded))
                         .foregroundColor(.blue.opacity(0.7))
                         .padding(.horizontal, 20)
@@ -53,9 +51,7 @@ struct HomeView: View {
                     }
                     .padding(.horizontal, 40)
                     
-                    Button {
-                        showShareSheet = true
-                    } label: {
+                    SpotAPotShareLink {
                         HStack {
                             Image(systemName: "square.and.arrow.up")
                             Text("Share app with a friend")
@@ -70,23 +66,6 @@ struct HomeView: View {
                     }
                     .padding(.bottom, 60)
                 }
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Sign out") {
-                        do {
-                            try Auth.auth().signOut()
-                            print("logout successful")
-                            dismiss()
-                        } catch {
-                            print("error: couldnt sign out")
-                        }
-                    }
-                    .foregroundColor(.white)
-                }
-            }
-            .sheet(isPresented: $showShareSheet) {
-                ShareView()
             }
         }
     }

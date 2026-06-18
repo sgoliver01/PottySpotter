@@ -60,7 +60,7 @@ class ReviewViewModel: ObservableObject {
     private func saveUserReviewReference(bathroomID: String, bathroomName: String) async {
         guard let userId = Auth.auth().currentUser?.uid else { return }
         let db = Firestore.firestore()
-        
+
         do {
             try await db.collection("users").document(userId).collection("reviews").document(bathroomID).setData([
                 "bathroomId": bathroomID,

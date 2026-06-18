@@ -32,20 +32,24 @@ struct MapView: View {
     @State private var bathroomToRate = Bathroom()
     @State private var minimumRating: Int = 0
     @State private var showFilterSheet = false
+    @State private var showOutOfBoundsAlert = false
+    @State private var outOfBoundsPlace: MKMapItem?
     @State private var showSearchBar = false
     @State private var fetchTimer: Timer?
+    @State private var isFetching = false
+    @State private var pendingRegion: MKCoordinateRegion?
     
     // Limit map panning to ~10 miles from user location
     var mapBounds: MapCameraBounds? {
         guard let location = locationManager.location?.coordinate else { return nil }
         let region = MKCoordinateRegion(center: location, latitudinalMeters: 32000, longitudinalMeters: 32000)
-        return MapCameraBounds(centerCoordinateBounds: region)
+        return MapCameraBounds(centerCoordinateBounds: region, minimumDistance: 500, maximumDistance: 32000)
     }
     
     // MARK: - Computed Properties
     var filteredBathrooms: [Bathroom] {
         var results = cache.bathrooms
-        
+
         // Only show bathrooms visible on the map
         if let region = visibleRegion {
             let minLat = region.center.latitude - region.span.latitudeDelta / 2
@@ -57,12 +61,24 @@ struct MapView: View {
                 $0.longitude >= minLon && $0.longitude <= maxLon
             }
         }
-        
+
         // Apply rating filter
         if minimumRating > 0 {
             results = results.filter { $0.averageRatingValue >= Double(minimumRating) }
         }
-        
+
+        // Cap at 350 closest to map center to prevent crash on zoom-out
+        if results.count > 350, let region = visibleRegion {
+            let centerLat = region.center.latitude
+            let centerLon = region.center.longitude
+            results.sort {
+                let distA = abs($0.latitude - centerLat) + abs($0.longitude - centerLon)
+                let distB = abs($1.latitude - centerLat) + abs($1.longitude - centerLon)
+                return distA < distB
+            }
+            results = Array(results.prefix(350))
+        }
+
         return results
     }
     
@@ -154,12 +170,17 @@ struct MapView: View {
                         Section(header: Text("Potential Bathrooms")) {
                             ForEach(searchResults, id: \.self) { item in
                                 Button {
-                                    mapPosition = .region(MKCoordinateRegion(
-                                        center: item.placemark.coordinate,
-                                        latitudinalMeters: 500,
-                                        longitudinalMeters: 500
-                                    ))
-                                    selectedPlace = item
+                                    if isWithinMapBounds(item.placemark.coordinate) {
+                                        mapPosition = .region(MKCoordinateRegion(
+                                            center: item.placemark.coordinate,
+                                            latitudinalMeters: 500,
+                                            longitudinalMeters: 500
+                                        ))
+                                        selectedPlace = item
+                                    } else {
+                                        outOfBoundsPlace = item
+                                        showOutOfBoundsAlert = true
+                                    }
                                 } label: {
                                     VStack(alignment: .leading) {
                                         Text(item.name ?? "Unknown")
@@ -248,19 +269,30 @@ struct MapView: View {
             // --- PLACE INFO CARD (search result tapped) ---
             .sheet(item: $selectedPlace) { place in
                 VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            selectedPlace = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title2)
+                                .foregroundColor(.gray)
+                        }
+                    }
+
                     Text(place.name ?? "Unknown Place")
                         .font(.title2)
                         .bold()
-                    
+
                     Text(place.placemark.formattedAddress)
                         .font(.subheadline)
                         .foregroundColor(.gray)
-                    
+
                     if let phone = place.phoneNumber {
                         Label(phone, systemImage: "phone")
                             .font(.subheadline)
                     }
-                    
+
                     HStack(spacing: 12) {
                         Button {
                             var bathroom = Bathroom()
@@ -281,7 +313,7 @@ struct MapView: View {
                                 .foregroundColor(.white)
                                 .cornerRadius(10)
                         }
-                        
+
                         Button {
                             let mapItem = MKMapItem(placemark: MKPlacemark(coordinate: place.placemark.coordinate))
                             mapItem.name = place.name
@@ -297,7 +329,8 @@ struct MapView: View {
                     }
                 }
                 .padding()
-                .presentationDetents([.medium])
+                .frame(maxHeight: .infinity, alignment: .top)
+                .presentationDetents([.fraction(0.35)])
             }
             // --- RATED BATHROOM SELECTED (toilet icon tapped) ---
             .sheet(item: $selectedBathroom) { bathroom in
@@ -347,11 +380,18 @@ struct MapView: View {
                 .padding(24)
                 .presentationDetents([.height(250)])
             }
-            .onAppear {
-                if let location = locationManager.location?.coordinate {
-                    let region = MKCoordinateRegion(center: location, latitudinalMeters: 3000, longitudinalMeters: 3000)
-                    fetchBathroomsInRegion(region)
+            .alert("Too far to show on map", isPresented: $showOutOfBoundsAlert) {
+                Button("OK") {
+                    selectedPlace = outOfBoundsPlace
+                    outOfBoundsPlace = nil
                 }
+            } message: {
+                Text("This place is outside your local area, but feel free to rate it!")
+            }
+            .onReceive(locationManager.$location.compactMap { $0 }.first()) { location in
+                let region = MKCoordinateRegion(center: location.coordinate, latitudinalMeters: 9000, longitudinalMeters: 9000)
+                fetchBathroomsInRegion(region)
+                cache.lastFetchedRegion = region
             }
             .onReceive(NotificationCenter.default.publisher(for: .reviewSaved)) { _ in
                 if let region = visibleRegion {
@@ -404,51 +444,72 @@ struct MapView: View {
     // MARK: - Debounced Fetch
     func debouncedFetch(_ region: MKCoordinateRegion) {
         fetchTimer?.invalidate()
-        
+
         if let last = cache.lastFetchedRegion {
-            let latDiff = abs(region.center.latitude - last.center.latitude)
-            let lonDiff = abs(region.center.longitude - last.center.longitude)
-            let spanDiff = abs(region.span.latitudeDelta - last.span.latitudeDelta)
-            
-            if latDiff < last.span.latitudeDelta * 0.3 &&
-               lonDiff < last.span.longitudeDelta * 0.3 &&
-               spanDiff < last.span.latitudeDelta * 0.3 {
+            // Skip if new region is fully contained within the last-fetched region
+            let lastMinLat = last.center.latitude - last.span.latitudeDelta / 2
+            let lastMaxLat = last.center.latitude + last.span.latitudeDelta / 2
+            let lastMinLon = last.center.longitude - last.span.longitudeDelta / 2
+            let lastMaxLon = last.center.longitude + last.span.longitudeDelta / 2
+
+            let newMinLat = region.center.latitude - region.span.latitudeDelta / 2
+            let newMaxLat = region.center.latitude + region.span.latitudeDelta / 2
+            let newMinLon = region.center.longitude - region.span.longitudeDelta / 2
+            let newMaxLon = region.center.longitude + region.span.longitudeDelta / 2
+
+            if newMinLat >= lastMinLat && newMaxLat <= lastMaxLat &&
+               newMinLon >= lastMinLon && newMaxLon <= lastMaxLon {
                 return
             }
         }
-        
-        fetchTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { _ in
+
+        fetchTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { _ in
             DispatchQueue.main.async {
-                fetchBathroomsInRegion(region)
-                cache.lastFetchedRegion = region
+                // Fetch 3x the visible region so small pans don't trigger new queries
+                let paddedRegion = MKCoordinateRegion(
+                    center: region.center,
+                    span: MKCoordinateSpan(
+                        latitudeDelta: region.span.latitudeDelta * 3,
+                        longitudeDelta: region.span.longitudeDelta * 3
+                    )
+                )
+                fetchBathroomsInRegion(paddedRegion)
+                cache.lastFetchedRegion = paddedRegion
             }
         }
     }
-    
+
     // MARK: - Fetch Bathrooms in Visible Region
     func fetchBathroomsInRegion(_ region: MKCoordinateRegion) {
         guard !cache.isAtReadLimit else { return }
-        
+        guard !isFetching else {
+            pendingRegion = region
+            return
+        }
+        isFetching = true
+
         let db = Firestore.firestore()
-        
+
         let minLat = region.center.latitude - region.span.latitudeDelta / 2
         let maxLat = region.center.latitude + region.span.latitudeDelta / 2
         let minLon = region.center.longitude - region.span.longitudeDelta / 2
         let maxLon = region.center.longitude + region.span.longitudeDelta / 2
-        
+
         db.collection("bathrooms")
             .whereField("latitude", isGreaterThanOrEqualTo: minLat)
             .whereField("latitude", isLessThanOrEqualTo: maxLat)
             .getDocuments { snapshot, error in
-                guard let documents = snapshot?.documents else { return }
-                
-                // Count reads
-                cache.countReads(documents.count)
-                
+                guard let documents = snapshot?.documents else {
+                    DispatchQueue.main.async {
+                        isFetching = false
+                        fetchPendingIfNeeded()
+                    }
+                    return
+                }
+
                 let centerLat = region.center.latitude
                 let centerLon = region.center.longitude
-                
-                // Filter longitude and sort by distance from center
+
                 let results = documents.compactMap { try? $0.data(as: Bathroom.self) }
                     .filter { $0.longitude >= minLon && $0.longitude <= maxLon }
                     .sorted { a, b in
@@ -456,11 +517,35 @@ struct MapView: View {
                         let distB = abs(b.latitude - centerLat) + abs(b.longitude - centerLon)
                         return distA < distB
                     }
-                
+
+                let newCount = results.filter { b in
+                    guard let id = b.id else { return true }
+                    return !cache.cachedBathroomIds.contains(id)
+                }.count
+
                 DispatchQueue.main.async {
+                    cache.countReads(newCount)
                     cache.addBathrooms(results)
+                    isFetching = false
+                    fetchPendingIfNeeded()
                 }
             }
+    }
+
+    func isWithinMapBounds(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        guard let location = locationManager.location?.coordinate else { return true }
+        let latDiff = abs(coordinate.latitude - location.latitude)
+        let lonDiff = abs(coordinate.longitude - location.longitude)
+        // ~16km in degrees (~0.145 lat, ~0.18 lon at mid-latitudes)
+        return latDiff < 0.145 && lonDiff < 0.18
+    }
+
+    func fetchPendingIfNeeded() {
+        if let region = pendingRegion {
+            pendingRegion = nil
+            cache.lastFetchedRegion = region
+            fetchBathroomsInRegion(region)
+        }
     }
     
 }

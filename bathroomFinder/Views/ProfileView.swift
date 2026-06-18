@@ -13,7 +13,9 @@ struct ProfileView: View {
     @State private var isLoading = true
     @State private var selectedEmoji: String = "😀"
     @State private var showEmojiPicker = false
-    @State private var showShareSheet = false
+    @State private var showDeleteConfirmation = false
+    @State private var showDeleteError = false
+    @State private var deleteErrorMessage = ""
     
     let emojiOptions = ["😀", "😎", "🤠", "💩", "🚽", "👻", "🐸", "🦄", "🧑‍💻", "🤓", "😈", "🐶", "🐱", "🦊", "🐻", "🐼"]
     
@@ -49,9 +51,7 @@ struct ProfileView: View {
                     .padding(.vertical, 16)
                     
                     // Share button
-                    Button {
-                        showShareSheet = true
-                    } label: {
+                    SpotAPotShareLink {
                         Label("Share Profile with Friends", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
                             .padding()
@@ -124,11 +124,17 @@ struct ProfileView: View {
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Delete Account") {
+                        showDeleteConfirmation = true
+                    }
+                    .foregroundColor(.red)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Sign Out") {
                         do {
                             try Auth.auth().signOut()
-                            dismiss()
+                            NotificationCenter.default.post(name: .userSignedOut, object: nil)
                         } catch {
                             print("error signing out")
                         }
@@ -163,8 +169,18 @@ struct ProfileView: View {
                 }
                 .presentationDetents([.height(300)])
             }
-            .sheet(isPresented: $showShareSheet) {
-                ShareView()
+            .alert("Delete Account", isPresented: $showDeleteConfirmation) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    deleteAccount()
+                }
+            } message: {
+                Text("Are you sure you want to permanently delete your account? This will remove all your data including reviews and favorites. This action cannot be undone.")
+            }
+            .alert("Error", isPresented: $showDeleteError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(deleteErrorMessage)
             }
         }
     }
@@ -178,7 +194,7 @@ struct ProfileView: View {
     func fetchUserReviews() {
         guard let userId = Auth.auth().currentUser?.uid else { return }
         let db = Firestore.firestore()
-        
+
         // Read from user's review references (fast - only reads user's docs)
         db.collection("users").document(userId).collection("reviews")
             .order(by: "reviewedAt", descending: true)
@@ -187,17 +203,17 @@ struct ProfileView: View {
                     isLoading = false
                     return
                 }
-                
+
                 var results: [(review: Review, bathroomName: String)] = []
                 let group = DispatchGroup()
-                
+
                 for doc in documents {
                     let bathroomId = doc.data()["bathroomId"] as? String ?? ""
                     let bathroomName = doc.data()["bathroomName"] as? String ?? "Unknown"
-                    
+
                     guard !bathroomId.isEmpty else { continue }
                     group.enter()
-                    
+
                     // Fetch the actual review from the bathroom's subcollection
                     db.collection("bathrooms").document(bathroomId).collection("reviews")
                         .whereField("reviewer", isEqualTo: Auth.auth().currentUser?.email ?? "")
@@ -212,7 +228,7 @@ struct ProfileView: View {
                             group.leave()
                         }
                 }
-                
+
                 group.notify(queue: .main) {
                     userReviews = results.sorted { $0.review.postedOnValue > $1.review.postedOnValue }
                     isLoading = false
@@ -232,6 +248,48 @@ struct ProfileView: View {
         db.collection("users").document(userId).getDocument { doc, _ in
             if let data = doc?.data(), let emoji = data["emoji"] as? String {
                 selectedEmoji = emoji
+            }
+        }
+    }
+
+    func deleteAccount() {
+        guard let user = Auth.auth().currentUser else { return }
+        let db = Firestore.firestore()
+        let userId = user.uid
+        let userEmail = user.email ?? ""
+
+        let userDoc = db.collection("users").document(userId)
+        userDoc.collection("reviews").getDocuments { snapshot, _ in
+            let batch = db.batch()
+            let group = DispatchGroup()
+
+            // Delete reviews from each bathroom's subcollection
+            for doc in snapshot?.documents ?? [] {
+                let bathroomId = doc.data()["bathroomId"] as? String ?? ""
+                guard !bathroomId.isEmpty else { continue }
+                group.enter()
+                db.collection("bathrooms").document(bathroomId).collection("reviews")
+                    .whereField("reviewer", isEqualTo: userEmail)
+                    .getDocuments { reviewSnapshot, _ in
+                        reviewSnapshot?.documents.forEach { batch.deleteDocument($0.reference) }
+                        group.leave()
+                    }
+            }
+
+            group.notify(queue: .main) {
+                // Delete user's review references and user doc
+                snapshot?.documents.forEach { batch.deleteDocument($0.reference) }
+                batch.deleteDocument(userDoc)
+                batch.commit { _ in
+                    user.delete { error in
+                        if let error = error {
+                            deleteErrorMessage = "Could not delete account: \(error.localizedDescription). You may need to sign in again before deleting."
+                            showDeleteError = true
+                            return
+                        }
+                        NotificationCenter.default.post(name: .accountDeleted, object: nil)
+                    }
+                }
             }
         }
     }

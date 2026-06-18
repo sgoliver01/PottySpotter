@@ -16,6 +16,7 @@ struct ReviewView: View {
     
     @State private var showPlaceLookupSheet = false
     @State private var showSavedAlert = false
+    @FocusState private var isTextFieldFocused: Bool
     @Environment(\.dismiss) private var dismiss
     
     var body: some View {
@@ -89,6 +90,7 @@ struct ReviewView: View {
                     TextField("Write your comments here...", text: Binding(get: { review.body ?? "" }, set: { review.body = $0 }), axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .frame(minHeight: 80, alignment: .top)
+                        .focused($isTextFieldFocused)
                 }
                 .padding(.horizontal)
             }
@@ -98,10 +100,11 @@ struct ReviewView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Save") {
+                    isTextFieldFocused = false
                     Task {
                         let successBathroom = await bathroomVM.saveBathroom(bathroom: bathroom)
                         bathroom = bathroomVM.bathroom
-                        
+
                         let successReview = await reviewVM.saveReview(bathroom: bathroom, review: review)
                         if successBathroom && successReview {
                             showSavedAlert = true
@@ -111,6 +114,12 @@ struct ReviewView: View {
                     }
                 }
                 .disabled(bathroom.name.isEmpty)
+            }
+            ToolbarItem(placement: .keyboard) {
+                Button("Done") {
+                    isTextFieldFocused = false
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             
         }
